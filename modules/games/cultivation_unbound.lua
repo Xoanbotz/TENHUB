@@ -3,11 +3,12 @@
   TEN HUB Game Module: Cultivation Unbound
   Auto Quest + Instant Reroll
 
-  Fix v8:
-  - Fresh anchor fetch (handle destroy/recreate)
-  - Fallback: search all anchors for any quest marker
-  - Auto-derive mob name dari anchor name
-  - Fail counter (pause 5s after 3 fails)
+  Fix v9:
+  - findActiveQuest: no .Visible check (BillboardGui only Enabled)
+  - questActive: pcall wrapped
+  - farmLoop: pcall per iterasi (error nggak matiin loop)
+  - Auto-derive mob name dari anchor
+  - Fresh anchor fetch + fallback search
 ============================================================
 ]]
 
@@ -35,10 +36,10 @@ function Game.build(window, ctx)
     }
 
     local CONFIG = {
-        MOB_NAME         = "Core Disciple",      -- fallback
+        MOB_NAME         = "Core Disciple",
         ENEMIES_FOLDER   = "CultivatorCamps",
-        ANCHOR_NAME      = "Anchor_CoreDisciple", -- fallback
-        MARKER_NAME      = "QuestTarget_CoreDisciple", -- fallback
+        ANCHOR_NAME      = "Anchor_CoreDisciple",
+        MARKER_NAME      = "QuestTarget_CoreDisciple",
         QUEST_ID         = "CoreBounty",
         SEARCH_RADIUS    = 500,
         ATTACK_REACH     = 4,
@@ -107,51 +108,57 @@ function Game.build(window, ctx)
     end
 
     -- ============================================================
-    -- FIND ACTIVE QUEST (fresh fetch + fallback)
+    -- FIND ACTIVE QUEST (fresh fetch + fallback, NO .Visible)
     -- ============================================================
     local function findActiveQuest()
-        local f = workspace:FindFirstChild("QuestTargetAnchors")
-        if not f then return nil, nil end
+        local ok, anchor, marker = pcall(function()
+            local f = workspace:FindFirstChild("QuestTargetAnchors")
+            if not f then return nil, nil end
 
-        -- Primary: expected anchor
-        local primary = f:FindFirstChild(CONFIG.ANCHOR_NAME)
-        if primary then
-            local m = primary:FindFirstChild(CONFIG.MARKER_NAME)
-            if m and m:IsA("BillboardGui")
-               and m.Enabled ~= false and m.Visible ~= false then
-                return primary, m
-            end
-        end
-
-        -- Fallback: ANY anchor with enabled QuestTarget marker
-        for _, anchor in ipairs(f:GetChildren()) do
-            for _, child in ipairs(anchor:GetChildren()) do
-                if child:IsA("BillboardGui")
-                   and child.Enabled ~= false
-                   and child.Visible ~= false
-                   and child.Name:lower():find("questtarget", 1, true) then
-                    return anchor, child
+            -- Primary: expected anchor
+            local primary = f:FindFirstChild(CONFIG.ANCHOR_NAME)
+            if primary then
+                local m = primary:FindFirstChild(CONFIG.MARKER_NAME)
+                if m and m:IsA("BillboardGui") and m.Enabled ~= false then
+                    return primary, m
                 end
             end
-        end
-        return nil, nil
+
+            -- Fallback: ANY anchor with enabled QuestTarget marker
+            for _, a in ipairs(f:GetChildren()) do
+                for _, child in ipairs(a:GetChildren()) do
+                    if child:IsA("BillboardGui")
+                       and child.Enabled ~= false
+                       and child.Name:lower():find("questtarget", 1, true) then
+                        return a, child
+                    end
+                end
+            end
+            return nil, nil
+        end)
+
+        if not ok then return nil, nil end
+        return anchor, marker
     end
 
     local function questActive()
-        local anchor, marker = findActiveQuest()
-        if anchor then
-            if refs.anchor ~= anchor then
-                log("Quest active: " .. anchor.Name
-                    .. " | marker: " .. marker.Name)
-                refs.anchor = anchor
+        local ok, active = pcall(function()
+            local anchor, marker = findActiveQuest()
+            if anchor then
+                if refs.anchor ~= anchor then
+                    log("Quest active: " .. anchor.Name
+                        .. " | marker: " .. marker.Name)
+                    refs.anchor = anchor
+                end
+                refs.marker = marker
+                return true
             end
-            refs.marker = marker
-            return true
-        end
-        return false
+            return false
+        end)
+        return ok and active == true
     end
 
-    -- Auto-derive mob name from active anchor
+    -- Auto-derive mob name dari anchor
     local function getActiveMobName()
         if not refs.anchor then return CONFIG.MOB_NAME end
         local baseName = refs.anchor.Name:gsub("^Anchor_", "")
@@ -188,7 +195,6 @@ function Game.build(window, ctx)
         end
         state.lastAccept = tick()
 
-        -- Double check (mungkin udah muncul dari attempt sebelumnya)
         if questActive() then
             state.acceptFails = 0
             return true
@@ -199,7 +205,6 @@ function Game.build(window, ctx)
             return false
         end
 
-        -- TP ke Shen
         local hrp = getHRP()
         if hrp and refs.shen then
             local pivot = refs.shen.GetPivot and refs.shen:GetPivot()
@@ -208,7 +213,6 @@ function Game.build(window, ctx)
             task.wait(0.3)
         end
 
-        -- Fire remote AcceptQuest
         local a = captured.AcceptQuest
         local ok = pcall(function()
             if a then
@@ -333,39 +337,46 @@ function Game.build(window, ctx)
     end
 
     -- ============================================================
-    -- LOOP
+    -- LOOP (pcall per iterasi)
     -- ============================================================
     local function farmLoop()
         local wasActive = false
 
         while state.running do
-            if not refs.combatHit then initRefs() end
+            local ok, err = pcall(function()
+                if not refs.combatHit then initRefs() end
 
-            local active = questActive()
+                local active = questActive()
 
-            if wasActive and not active then
-                state.questCleared = state.questCleared + 1
-                Logger.success("[AUTO] ✅ Quest #" .. state.questCleared
-                    .. " COMPLETE! Kills: " .. state.totalKills)
-                state.combo = 1
-                state.acceptFails = 0
-                task.wait(0.8)
-            end
-            wasActive = active
+                if wasActive and not active then
+                    state.questCleared = state.questCleared + 1
+                    Logger.success("[AUTO] ✅ Quest #" .. state.questCleared
+                        .. " COMPLETE! Kills: " .. state.totalKills)
+                    state.combo = 1
+                    state.acceptFails = 0
+                    task.wait(0.8)
+                end
+                wasActive = active
 
-            if not active then
-                acceptQuest()
-                task.wait(CONFIG.LOOP_TICK)
-                continue
-            end
+                if not active then
+                    acceptQuest()
+                    task.wait(CONFIG.LOOP_TICK)
+                    return
+                end
 
-            local mob = nearestMob()
-            if mob then
-                trackKill(mob)
-                attackMob(mob)
-                task.wait(CONFIG.ATTACK_DELAY)
-            else
-                task.wait(0.3)
+                local mob = nearestMob()
+                if mob then
+                    trackKill(mob)
+                    attackMob(mob)
+                    task.wait(CONFIG.ATTACK_DELAY)
+                else
+                    task.wait(0.3)
+                end
+            end)
+
+            if not ok then
+                Logger.error("[AUTO] Loop error: " .. tostring(err))
+                task.wait(0.5)
             end
 
             task.wait(CONFIG.LOOP_TICK)
