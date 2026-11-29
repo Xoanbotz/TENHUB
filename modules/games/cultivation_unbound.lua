@@ -3,10 +3,11 @@
   TEN HUB Game Module: Cultivation Unbound
   Auto Quest + Instant Reroll
 
-  Flow:
-    - No quest  → TP Shen → FireServer AcceptQuest (NO dialog)
-    - Quest on  → TP mob → CombatHit combo → kill
-    - Done      → auto re-accept → repeat
+  Fix v8:
+  - Fresh anchor fetch (handle destroy/recreate)
+  - Fallback: search all anchors for any quest marker
+  - Auto-derive mob name dari anchor name
+  - Fail counter (pause 5s after 3 fails)
 ============================================================
 ]]
 
@@ -30,17 +31,18 @@ function Game.build(window, ctx)
         questCleared = 0,
         combo        = 1,
         lastAccept   = 0,
+        acceptFails  = 0,
     }
 
     local CONFIG = {
-        MOB_NAME         = "Core Disciple",
+        MOB_NAME         = "Core Disciple",      -- fallback
         ENEMIES_FOLDER   = "CultivatorCamps",
-        ANCHOR_NAME      = "Anchor_CoreDisciple",
-        MARKER_NAME      = "QuestTarget_CoreDisciple",
+        ANCHOR_NAME      = "Anchor_CoreDisciple", -- fallback
+        MARKER_NAME      = "QuestTarget_CoreDisciple", -- fallback
         QUEST_ID         = "CoreBounty",
         SEARCH_RADIUS    = 500,
         ATTACK_REACH     = 4,
-        SHEN_REACH       = 6,     -- agak jauh dari Shen biar prompt nggak auto-fire
+        SHEN_REACH       = 6,
         LOOP_TICK        = 0.15,
         ATTACK_DELAY     = 0.4,
         ACCEPT_COOLDOWN  = 1.5,
@@ -48,7 +50,7 @@ function Game.build(window, ctx)
     }
 
     local refs = {
-        shen = nil, anchor = nil,
+        shen = nil, anchor = nil, marker = nil,
         combatHit = nil, acceptQuest = nil, reroll = nil,
     }
 
@@ -66,10 +68,6 @@ function Game.build(window, ctx)
     local function initRefs()
         pcall(function()
             refs.shen = workspace:FindFirstChild("Shen")
-            local f = workspace:FindFirstChild("QuestTargetAnchors")
-            if f then
-                refs.anchor = f:FindFirstChild(CONFIG.ANCHOR_NAME)
-            end
             local ev = RS:FindFirstChild("CultivationEvents")
             if ev then
                 refs.combatHit   = ev:FindFirstChild("CombatHit")
@@ -104,44 +102,72 @@ function Game.build(window, ctx)
                     captured[n] = table.pack(...)
                 end
             end
-            return self[getnamecallmethod](self, ...)
-        end))
-        -- Note: panggil old() bukan self[method], tapi simpelnya pakai old
-        -- (kode di bawah udah dibenerin)
-    end
-
-    -- Fix hook (yang bener)
-    local function installHookCorrect()
-        if not (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) then
-            log("Executor nggak support hookmetamethod")
-            return
-        end
-        local old
-        old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-            if not checkcaller() and getnamecallmethod() == "FireServer" then
-                local n = self.Name
-                if WATCH[n] then
-                    if not captured[n] then log("✓ capture " .. n) end
-                    captured[n] = table.pack(...)
-                end
-            end
             return old(self, ...)
         end))
     end
 
     -- ============================================================
-    -- QUEST STATE
+    -- FIND ACTIVE QUEST (fresh fetch + fallback)
     -- ============================================================
-    local function questActive()
-        if not refs.anchor then
-            local f = workspace:FindFirstChild("QuestTargetAnchors")
-            if f then
-                refs.anchor = f:FindFirstChild(CONFIG.ANCHOR_NAME)
+    local function findActiveQuest()
+        local f = workspace:FindFirstChild("QuestTargetAnchors")
+        if not f then return nil, nil end
+
+        -- Primary: expected anchor
+        local primary = f:FindFirstChild(CONFIG.ANCHOR_NAME)
+        if primary then
+            local m = primary:FindFirstChild(CONFIG.MARKER_NAME)
+            if m and m:IsA("BillboardGui")
+               and m.Enabled ~= false and m.Visible ~= false then
+                return primary, m
             end
         end
-        if not refs.anchor then return false end
-        local marker = refs.anchor:FindFirstChild(CONFIG.MARKER_NAME)
-        return marker and marker:IsA("BillboardGui") and marker.Enabled == true
+
+        -- Fallback: ANY anchor with enabled QuestTarget marker
+        for _, anchor in ipairs(f:GetChildren()) do
+            for _, child in ipairs(anchor:GetChildren()) do
+                if child:IsA("BillboardGui")
+                   and child.Enabled ~= false
+                   and child.Visible ~= false
+                   and child.Name:lower():find("questtarget", 1, true) then
+                    return anchor, child
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    local function questActive()
+        local anchor, marker = findActiveQuest()
+        if anchor then
+            if refs.anchor ~= anchor then
+                log("Quest active: " .. anchor.Name
+                    .. " | marker: " .. marker.Name)
+                refs.anchor = anchor
+            end
+            refs.marker = marker
+            return true
+        end
+        return false
+    end
+
+    -- Auto-derive mob name from active anchor
+    local function getActiveMobName()
+        if not refs.anchor then return CONFIG.MOB_NAME end
+        local baseName = refs.anchor.Name:gsub("^Anchor_", "")
+        local folder = workspace:FindFirstChild(CONFIG.ENEMIES_FOLDER)
+        if folder then
+            local pattern = baseName:lower():gsub("_", "")
+            for _, m in ipairs(folder:GetDescendants()) do
+                if m:IsA("Model") then
+                    local mPattern = m.Name:lower():gsub("%s", "")
+                    if mPattern == pattern or mPattern:find(pattern, 1, true) then
+                        return m.Name
+                    end
+                end
+            end
+        end
+        return CONFIG.MOB_NAME
     end
 
     local function waitForActive(timeout)
@@ -162,15 +188,18 @@ function Game.build(window, ctx)
         end
         state.lastAccept = tick()
 
-        -- Kalau udah aktif (dari attempt sebelumnya), skip
-        if questActive() then return true end
+        -- Double check (mungkin udah muncul dari attempt sebelumnya)
+        if questActive() then
+            state.acceptFails = 0
+            return true
+        end
 
         if not refs.acceptQuest then
             log("AcceptQuest remote nggak ketemu")
             return false
         end
 
-        -- TP ke Shen (positioning saja, NO fireproximityprompt!)
+        -- TP ke Shen
         local hrp = getHRP()
         if hrp and refs.shen then
             local pivot = refs.shen.GetPivot and refs.shen:GetPivot()
@@ -179,7 +208,7 @@ function Game.build(window, ctx)
             task.wait(0.3)
         end
 
-        -- Fire AcceptQuest remote (NO proximity prompt)
+        -- Fire remote AcceptQuest
         local a = captured.AcceptQuest
         local ok = pcall(function()
             if a then
@@ -190,16 +219,23 @@ function Game.build(window, ctx)
         end)
 
         if not ok then
-            log("AcceptQuest FireServer error")
+            state.acceptFails = state.acceptFails + 1
             return false
         end
 
         if waitForActive(CONFIG.ACCEPT_WAIT) then
+            state.acceptFails = 0
             log("Accept via remote OK")
             return true
         end
 
-        log("Accept belum aktif, retry next loop")
+        state.acceptFails = state.acceptFails + 1
+        log("Accept gagal (fail#" .. state.acceptFails .. ")")
+        if state.acceptFails >= 3 then
+            log("3x fail, pause 5s")
+            task.wait(5)
+            state.acceptFails = 0
+        end
         return false
     end
 
@@ -211,15 +247,21 @@ function Game.build(window, ctx)
         local folder = workspace:FindFirstChild(CONFIG.ENEMIES_FOLDER)
         if not (hrp and folder) then return nil end
 
+        local targetName = getActiveMobName()
+        local pattern = targetName:lower():gsub("%s", "")
+
         local best, bestD = nil, CONFIG.SEARCH_RADIUS
         for _, m in ipairs(folder:GetDescendants()) do
-            if m:IsA("Model") and m.Name:lower():find(CONFIG.MOB_NAME:lower(), 1, true) then
-                local hum = m:FindFirstChildOfClass("Humanoid")
-                if hum and hum.Health > 0 then
-                    local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
-                    if root then
-                        local d = (root.Position - hrp.Position).Magnitude
-                        if d < bestD then best, bestD = m, d end
+            if m:IsA("Model") then
+                local mPattern = m.Name:lower():gsub("%s", "")
+                if mPattern:find(pattern, 1, true) or pattern:find(mPattern, 1, true) then
+                    local hum = m:FindFirstChildOfClass("Humanoid")
+                    if hum and hum.Health > 0 then
+                        local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+                        if root then
+                            local d = (root.Position - hrp.Position).Magnitude
+                            if d < bestD then best, bestD = m, d end
+                        end
                     end
                 end
             end
@@ -306,6 +348,7 @@ function Game.build(window, ctx)
                 Logger.success("[AUTO] ✅ Quest #" .. state.questCleared
                     .. " COMPLETE! Kills: " .. state.totalKills)
                 state.combo = 1
+                state.acceptFails = 0
                 task.wait(0.8)
             end
             wasActive = active
@@ -351,6 +394,7 @@ function Game.build(window, ctx)
         state.running = true
         state.combo = 1
         state.lastAccept = 0
+        state.acceptFails = 0
         Logger.success("[AUTO] ▶ STARTED")
         task.spawn(farmLoop)
     end
@@ -360,7 +404,7 @@ function Game.build(window, ctx)
         Logger.info("[AUTO] ⏹ STOPPED")
     end
 
-    installHookCorrect()
+    installHook()
     initRefs()
 
     Game.api = {
@@ -374,10 +418,11 @@ function Game.build(window, ctx)
     -- UI
     -- ============================================================
     window:AddSection("Auto Quest — Cultivation Unbound")
-    window:AddLabel("Giver: Shen | Target: Core Disciple", P.TEXT)
+    window:AddLabel("Giver: Shen | Target: auto-detect", P.TEXT)
 
     local statusLabel = window:AddLabel("Status: IDLE", P.GRAY)
     local phaseLabel  = window:AddLabel("Phase: -", P.GRAY)
+    local targetLabel = window:AddLabel("Target: -", P.GRAY)
     local killsLabel  = window:AddLabel("Kills: 0", P.TEXT)
     local questsLabel = window:AddLabel("Quest cleared: 0", P.TEXT)
     local comboLabel  = window:AddLabel("Combo: 1", P.GRAY)
@@ -393,6 +438,9 @@ function Game.build(window, ctx)
             end
             if comboLabel and comboLabel.Parent then
                 comboLabel.Text = "  Combo: " .. state.combo
+            end
+            if targetLabel and targetLabel.Parent then
+                targetLabel.Text = "  Target: " .. getActiveMobName()
             end
             if phaseLabel and phaseLabel.Parent then
                 local phase = "IDLE"
@@ -422,17 +470,20 @@ function Game.build(window, ctx)
 
     window:AddButton("🔍 Check Refs", function()
         initRefs()
+        local anchor, marker = findActiveQuest()
         Logger.info(string.format(
-            "Shen:%s anchor:%s CombatHit:%s AcceptQuest:%s Reroll:%s",
+            "Shen:%s CombatHit:%s AcceptQuest:%s Reroll:%s",
             tostring(refs.shen ~= nil),
-            tostring(refs.anchor ~= nil),
             tostring(refs.combatHit ~= nil),
             tostring(refs.acceptQuest ~= nil),
             tostring(refs.reroll ~= nil)
         ))
         Logger.info(string.format(
-            "questActive:%s captured:%s",
-            tostring(questActive()),
+            "questActive:%s anchor:%s marker:%s mob:%s captured:%s",
+            tostring(anchor ~= nil),
+            anchor and anchor.Name or "nil",
+            marker and marker.Name or "nil",
+            getActiveMobName(),
             (function()
                 local t = {}
                 for k in pairs(captured) do table.insert(t, k) end
