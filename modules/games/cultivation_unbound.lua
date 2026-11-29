@@ -2,6 +2,9 @@
 ============================================================
   TEN HUB Game Module: Cultivation Unbound
   Auto Quest + Instant Reroll
+  
+  Flow: START → accept via remote (NO Shen TP) → kill mobs
+  Combat: CombatHit:FireServer(mob, combo 1-4) — fallback format
 ============================================================
 ]]
 
@@ -39,11 +42,11 @@ function Game.build(window, ctx)
         ATTACK_REACH     = 4,
         SHEN_REACH       = 5,
         LOOP_TICK        = 0.15,
-        ATTACK_DELAY     = 0.35,
+        ATTACK_DELAY     = 0.4,
         ACCEPT_COOLDOWN  = 2.0,
+        ACCEPT_WAIT      = 2.5,
         MAX_NEXT_CLICKS  = 15,
         NEXT_CLICK_DELAY = 0.8,
-        ACCEPT_WAIT      = 2.5,
     }
 
     local refs = {
@@ -51,10 +54,9 @@ function Game.build(window, ctx)
         combatHit = nil, acceptQuest = nil, reroll = nil,
     }
 
-    local captured   = {}                            -- args hasil capture
-    local watching   = setmetatable({}, { __mode = "k" })
-    local counted    = setmetatable({}, { __mode = "k" })
-    local warnedNoHit = false
+    local captured    = {}
+    local watching    = setmetatable({}, { __mode = "k" })
+    local counted     = setmetatable({}, { __mode = "k" })
 
     -- ============================================================
     -- HELPERS
@@ -68,6 +70,7 @@ function Game.build(window, ctx)
         return ok and v or nil
     end
 
+    -- 🔥 RELAXED: hanya require CombatHit. Shen opsional (dialog fallback)
     local function initRefs()
         pcall(function()
             refs.shen = workspace:FindFirstChild("Shen")
@@ -85,7 +88,7 @@ function Game.build(window, ctx)
                 refs.reroll      = ev:FindFirstChild("InstantRerollsSync")
             end
         end)
-        return refs.shen ~= nil and refs.combatHit ~= nil
+        return refs.combatHit ~= nil
     end
 
     local function getHRP()
@@ -121,13 +124,11 @@ function Game.build(window, ctx)
     -- ============================================================
     local function clickButtonForce(btn)
         if not btn then return false end
-
         local fired = false
         if firesignal then
             fired = pcall(firesignal, btn.MouseButton1Click)
             pcall(firesignal, btn.Activated)
         end
-
         if not fired then
             pcall(function()
                 local sg = btn:FindFirstAncestorOfClass("ScreenGui")
@@ -161,7 +162,7 @@ function Game.build(window, ctx)
     end
 
     -- ============================================================
-    -- QUEST STATE (marker Enabled only)
+    -- QUEST STATE
     -- ============================================================
     local function questActive()
         if not refs.anchor then
@@ -175,9 +176,6 @@ function Game.build(window, ctx)
         return marker and marker:IsA("BillboardGui") and marker.Enabled == true
     end
 
-    -- ============================================================
-    -- ACCEPT QUEST
-    -- ============================================================
     local function waitForActive(timeout)
         local t = tick()
         while tick() - t < timeout do
@@ -187,8 +185,21 @@ function Game.build(window, ctx)
         return false
     end
 
+    -- ============================================================
+    -- ACCEPT QUEST (remote-first, NO Shen TP)
+    -- ============================================================
     local function acceptViaDialog()
-        if refs.prompt then fireproximityprompt(refs.prompt) end
+        if not (refs.shen and refs.prompt) then
+            log("Shen/prompt missing, dialog fallback skip")
+            return false
+        end
+        -- Baru teleport ke Shen kalau memang perlu dialog
+        local hrp = getHRP()
+        if hrp then
+            hrp.CFrame = refs.shen:GetPivot() * CFrame.new(0, 0, CONFIG.SHEN_REACH)
+            task.wait(0.3)
+        end
+        fireproximityprompt(refs.prompt)
         task.wait(0.5)
         for _ = 1, CONFIG.MAX_NEXT_CLICKS do
             task.wait(CONFIG.NEXT_CLICK_DELAY)
@@ -209,13 +220,7 @@ function Game.build(window, ctx)
         end
         state.lastAccept = tick()
 
-        local hrp = getHRP()
-        if hrp and refs.shen then
-            hrp.CFrame = refs.shen:GetPivot() * CFrame.new(0, 0, CONFIG.SHEN_REACH)
-            task.wait(0.3)
-        end
-
-        -- Jalur 1: remote FireServer (kalau args captured, pakai; kalau nggak, pakai QUEST_ID)
+        -- 🔥 JALUR 1: Remote langsung, TANPA teleport Shen
         if refs.acceptQuest then
             local a = captured.AcceptQuest
             local ok = pcall(function()
@@ -226,13 +231,13 @@ function Game.build(window, ctx)
                 end
             end)
             if ok and waitForActive(CONFIG.ACCEPT_WAIT) then
-                log("Accept via remote OK")
+                log("Accept via remote OK (no TP)")
                 return true
             end
             log("Accept via remote gagal, fallback dialog")
         end
 
-        -- Jalur 2: dialog fallback
+        -- 🔥 JALUR 2: Dialog (need teleport to Shen)
         return acceptViaDialog()
     end
 
@@ -270,17 +275,14 @@ function Game.build(window, ctx)
         return v
     end
 
-    -- Retarget + inject combo
     local function retargetArgs(args, mob, combo)
         local out = table.pack(table.unpack(args, 1, args.n))
         if out.n == 2 then
-            -- Format standar: [mob, combo]
             out[1] = retarget(out[1], mob)
             if typeof(out[2]) == "number" and out[2] >= 1 and out[2] <= 4 then
                 out[2] = combo
             end
         else
-            -- Fallback: replace semua instance
             for i = 1, out.n do
                 out[i] = retarget(out[i], mob)
             end
@@ -301,6 +303,7 @@ function Game.build(window, ctx)
         end)
     end
 
+    -- 🔥 FIX: fallback [mob, combo] kalau capture kosong
     local function attackMob(mob)
         local hrp  = getHRP()
         local root = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
@@ -310,16 +313,14 @@ function Game.build(window, ctx)
         hrp.CFrame = root.CFrame * CFrame.new(0, 0, CONFIG.ATTACK_REACH)
 
         local a = captured.CombatHit
-        if not a then
-            if not warnedNoHit then
-                warnedNoHit = true
-                log("Belum ada CombatHit args. Pukul 1x manual dulu.")
-            end
-            return
+        local args
+        if a then
+            args = retargetArgs(a, mob, state.combo)
+        else
+            -- Fallback format dari debug: [mob, combo]
+            args = table.pack(mob, state.combo)
         end
 
-        -- Inject combo 1→4→1
-        local args = retargetArgs(a, mob, state.combo)
         local ok = pcall(function()
             refs.combatHit:FireServer(table.unpack(args, 1, args.n))
         end)
@@ -336,7 +337,7 @@ function Game.build(window, ctx)
         local wasActive = false
 
         while state.running do
-            if not (refs.shen and refs.combatHit) then
+            if not (refs.combatHit) then
                 initRefs()
             end
 
@@ -388,7 +389,8 @@ function Game.build(window, ctx)
     local function startFarm()
         if state.running then return end
         if not initRefs() then
-            Logger.warn("Refs belum lengkap: Shen/CombatHit missing")
+            Logger.error("CombatHit missing, nggak bisa start")
+            return
         end
         state.running = true
         state.combo = 1
@@ -405,7 +407,6 @@ function Game.build(window, ctx)
     installHook()
     initRefs()
 
-    -- Expose API
     Game.api = {
         start  = startFarm,
         stop   = stopFarm,
@@ -427,7 +428,6 @@ function Game.build(window, ctx)
     local questsLabel = window:AddLabel("Quest cleared: 0", P.TEXT)
     local comboLabel  = window:AddLabel("Combo: 1", P.GRAY)
 
-    -- Update labels tiap 0.5 detik
     task.spawn(function()
         while statusLabel and statusLabel.Parent do
             task.wait(0.5)
@@ -451,25 +451,15 @@ function Game.build(window, ctx)
     end)
 
     window:AddButton("▶ START", function()
-        if state.running then return end
-        if not initRefs() then
-            Logger.error("[AUTO] Refs missing")
-            return
-        end
-        state.running = true
-        state.combo = 1
-        state.lastAccept = 0
-        Logger.success("[AUTO] ▶ STARTED")
-        if statusLabel then
+        startFarm()
+        if statusLabel and state.running then
             statusLabel.Text = "  Status: RUNNING"
             statusLabel.TextColor3 = P.SUCCESS
         end
-        task.spawn(farmLoop)
     end)
 
     window:AddButton("⏹ STOP", function()
-        state.running = false
-        Logger.info("[AUTO] ⏹ STOPPED")
+        stopFarm()
         if statusLabel then
             statusLabel.Text = "  Status: STOPPED"
             statusLabel.TextColor3 = P.WARN
@@ -488,21 +478,8 @@ function Game.build(window, ctx)
             tostring(refs.reroll ~= nil)
         ))
         Logger.info(string.format(
-            "questActive:%s mobsAlive:%d captured:%s",
+            "questActive:%s captured:%s",
             tostring(questActive()),
-            (function()
-                local folder = workspace:FindFirstChild(CONFIG.ENEMIES_FOLDER)
-                if not folder then return 0 end
-                local n = 0
-                for _, m in ipairs(folder:GetDescendants()) do
-                    if m:IsA("Model") and m.Name:lower():find(
-                        CONFIG.MOB_NAME:lower(), 1, true) then
-                        local hum = m:FindFirstChildOfClass("Humanoid")
-                        if hum and hum.Health > 0 then n = n + 1 end
-                    end
-                end
-                return n
-            end)(),
             (function()
                 local t = {}
                 for k in pairs(captured) do table.insert(t, k) end
@@ -515,9 +492,7 @@ function Game.build(window, ctx)
         if not initRefs() then
             Logger.error("Refs missing"); return
         end
-        state.running = true
         acceptQuest()
-        state.running = false
     end)
 
     window:AddButton("🎲 Instant Reroll", function()
