@@ -50,7 +50,7 @@ function Game.build(window, ctx)
         ATTACK_DELAY     = 0.4,
         ACCEPT_COOLDOWN  = 1.5,
         ACCEPT_WAIT      = 3.0,
-        CLICK_DELAY      = 0.5,
+        CLICK_DELAY      = 1.5,
         CLICKER_KEYWORDS = {"breakthrough", "confirm", "continue"},
     }
 
