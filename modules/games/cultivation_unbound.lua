@@ -349,32 +349,35 @@ function Game.build(window, ctx)
                 end
 
                 -- 2. Klik Orb (Langsung nyatu di sini)
-                local g = pgui:FindFirstChild("CultivationOrbGui")
-                if g then
-                    for _, o in ipairs(g:GetDescendants()) do
-                        if o.Name == "OrbBtn" and o:IsA("GuiButton") and terlihat(o) then
-                            klik(o)
-                            state.orbsCollected = state.orbsCollected + 1
-                        end
-                    end
+                if not game:IsLoaded() then game.Loaded:Wait() end
+
+getgenv().orbAktif = true
+
+task.spawn(function()
+    local lp = game.Players.LocalPlayer
+    local gui = lp:WaitForChild("PlayerGui")
+
+    local function nampak(o)
+        while o and o ~= gui do
+            if o:IsA("GuiObject") and not o.Visible then return false end
+            if o:IsA("ScreenGui") and not o.Enabled then return false end
+            o = o.Parent
+        end
+        return true
+    end
+
+    while getgenv().orbAktif and task.wait(0.2) do
+        local g = gui:FindFirstChild("CultivationOrbGui")
+        if g then
+            for _, o in ipairs(g:GetDescendants()) do
+                if o.Name == "OrbBtn" and o:IsA("GuiButton") and nampak(o) then
+                    pcall(function() firesignal(o.MouseButton1Click) end)
+                    pcall(function() firesignal(o.Activated) end)
                 end
-            end)
-            if not ok then Logger.error("[CLICKER] Loop error: " .. tostring(err)) end
-            task.wait(CONFIG.CLICK_DELAY)
+            end
         end
     end
-
-    local function setAutoClick(enabled)
-        if enabled and state.autoClick then return end
-        state.autoClick = enabled
-        if enabled then
-            Logger.success("[CLICKER] ▶ Auto Click + Orb ON")
-            task.spawn(clickerLoop)
-        else
-            Logger.info("[CLICKER] ⏹ Auto Click + Orb OFF")
-        end
-    end
-
+end)
     -- ============================================================
     -- CORE FUNCTIONS
     -- ============================================================
