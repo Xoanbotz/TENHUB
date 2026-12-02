@@ -1,7 +1,7 @@
 --[[
 ============================================================
   TEN HUB Game Module: Cultivation Unbound
-  VERSION: v16 — Auto Quest + Auto Click (Dialog + Orb) + Anti-AFK
+  VERSION: v17 — Auto Quest + Auto Click + Auto Orb (Fixed)
 ============================================================
 ]]
 
@@ -10,7 +10,7 @@ local RS      = game:GetService("ReplicatedStorage")
 local player  = Players.LocalPlayer
 local pgui    = player:WaitForChild("PlayerGui")
 
-local MODULE_VERSION = "v16"
+local MODULE_VERSION = "v17"
 print("[TENHUB-CU] >>> Loading " .. MODULE_VERSION .. " <<<")
 
 local Game = {
@@ -33,7 +33,8 @@ function Game.build(window, ctx)
         acceptFails  = 0,
         autoClick    = false,
         clicksFired  = 0,
-        orbsCollected= 0,
+        autoOrb      = false, -- State Auto Orb
+        orbsCollected= 0,     -- Counter Auto Orb
     }
 
     local CONFIG = {
@@ -49,8 +50,7 @@ function Game.build(window, ctx)
         ATTACK_DELAY     = 0.4,
         ACCEPT_COOLDOWN  = 1.5,
         ACCEPT_WAIT      = 3.0,
-        -- Config Auto Clicker (Digabung)
-        CLICK_DELAY      = 0.2, -- Dipercepat dikit biar orb responsif
+        CLICK_DELAY      = 0.5,
         CLICKER_KEYWORDS = {"breakthrough", "confirm", "continue"},
     }
 
@@ -309,7 +309,7 @@ function Game.build(window, ctx)
     end
 
     -- ============================================================
-    -- AUTO CLICKER + ORB (DIGABUNG)
+    -- AUTO CLICKER (BREAKTHROUGH)
     -- ============================================================
     local function cocok(t)
         t = string.lower(t)
@@ -336,7 +336,6 @@ function Game.build(window, ctx)
     local function clickerLoop()
         while state.autoClick do
             local ok, err = pcall(function()
-                -- 1. Klik tombol Breakthrough / Dialog
                 for _, o in ipairs(pgui:GetDescendants()) do
                     if o:IsA("TextButton") and terlihat(o) then
                         local text = ""
@@ -347,37 +346,65 @@ function Game.build(window, ctx)
                         end
                     end
                 end
+            end)
+            if not ok then Logger.error("[CLICKER] Loop error: " .. tostring(err)) end
+            task.wait(CONFIG.CLICK_DELAY)
+        end
+    end
 
-                -- 2. Klik Orb (Langsung nyatu di sini)
+    local function setAutoClick(enabled)
+        if enabled and state.autoClick then return end
+        state.autoClick = enabled
+        if enabled then
+            Logger.success("[CLICKER] ▶ Auto ON")
+            task.spawn(clickerLoop)
+        else
+            Logger.info("[CLICKER] ⏹ Auto OFF")
+        end
+    end
+
+    -- ============================================================
+    -- AUTO ORB (KODE BARU DARI LO)
+    -- ============================================================
+    local function setAutoOrb(enabled)
+        if enabled and state.autoOrb then return end
+        state.autoOrb = enabled
+        getgenv().orbAktif = enabled
+
+        if enabled then
+            Logger.success("[ORB] ▶ Auto Collect ON")
+            task.spawn(function()
                 if not game:IsLoaded() then game.Loaded:Wait() end
+                local lp = game.Players.LocalPlayer
+                local gui = lp:WaitForChild("PlayerGui")
 
-getgenv().orbAktif = true
-
-task.spawn(function()
-    local lp = game.Players.LocalPlayer
-    local gui = lp:WaitForChild("PlayerGui")
-
-    local function nampak(o)
-        while o and o ~= gui do
-            if o:IsA("GuiObject") and not o.Visible then return false end
-            if o:IsA("ScreenGui") and not o.Enabled then return false end
-            o = o.Parent
-        end
-        return true
-    end
-
-    while getgenv().orbAktif and task.wait(0.2) do
-        local g = gui:FindFirstChild("CultivationOrbGui")
-        if g then
-            for _, o in ipairs(g:GetDescendants()) do
-                if o.Name == "OrbBtn" and o:IsA("GuiButton") and nampak(o) then
-                    pcall(function() firesignal(o.MouseButton1Click) end)
-                    pcall(function() firesignal(o.Activated) end)
+                local function nampak(o)
+                    while o and o ~= gui do
+                        if o:IsA("GuiObject") and not o.Visible then return false end
+                        if o:IsA("ScreenGui") and not o.Enabled then return false end
+                        o = o.Parent
+                    end
+                    return true
                 end
-            end
+
+                while getgenv().orbAktif and task.wait(0.2) do
+                    local g = gui:FindFirstChild("CultivationOrbGui")
+                    if g then
+                        for _, o in ipairs(g:GetDescendants()) do
+                            if o.Name == "OrbBtn" and o:IsA("GuiButton") and nampak(o) then
+                                pcall(function() firesignal(o.MouseButton1Click) end)
+                                pcall(function() firesignal(o.Activated) end)
+                                state.orbsCollected = state.orbsCollected + 1
+                            end
+                        end
+                    end
+                end
+            end)
+        else
+            Logger.info("[ORB] ⏹ Auto Collect OFF")
         end
     end
-end)
+
     -- ============================================================
     -- CORE FUNCTIONS
     -- ============================================================
@@ -400,7 +427,7 @@ end)
     installHook()
     initRefs()
 
-    Game.api = { start = startFarm, stop = stopFarm, autoClick = setAutoClick, state = state }
+    Game.api = { start = startFarm, stop = stopFarm, autoClick = setAutoClick, autoOrb = setAutoOrb, state = state }
     _G.TenHub = _G.TenHub or {}
     _G.TenHub.CultivationAPI = Game.api
 
@@ -448,19 +475,17 @@ end)
             MODULE_VERSION, tostring(refs.shen ~= nil), tostring(refs.combatHit ~= nil), tostring(refs.acceptQuest ~= nil)))
     end)
 
-    -- UI: AUTO CLICKER + ORB
-    window:AddSection("Auto Click (Dialog + Orb)")
-    window:AddLabel("Otomatis klik Breakthrough, Confirm, & Orb.", P.GRAY)
+    -- UI: AUTO CLICKER
+    window:AddSection("Auto Clicker — Breakthrough/Dialog")
+    window:AddLabel("Otomatis klik tombol 'Breakthrough', 'Confirm', dll.", P.GRAY)
 
     local rrStatus = window:AddLabel("Status: OFF", P.GRAY)
     local rrCount  = window:AddLabel("Clicks fired: 0", P.TEXT)
-    local orbCount = window:AddLabel("Orbs collected: 0", P.TEXT)
 
     task.spawn(function()
         while rrStatus and rrStatus.Parent do
             task.wait(0.5)
             if rrCount and rrCount.Parent then rrCount.Text = "  Clicks fired: " .. state.clicksFired end
-            if orbCount and orbCount.Parent then orbCount.Text = "  Orbs collected: " .. state.orbsCollected end
             if rrStatus and rrStatus.Parent then
                 rrStatus.Text = "  Status: " .. (state.autoClick and "RUNNING" or "OFF")
                 rrStatus.TextColor3 = state.autoClick and P.SUCCESS or P.GRAY
@@ -468,15 +493,37 @@ end)
         end
     end)
 
-    -- INI TOGGLE UTAMANYA BOS
-    window:AddToggle("Auto Click + Orb", false, function(enabled)
+    window:AddToggle("Auto Click (Breakthrough)", false, function(enabled)
         setAutoClick(enabled)
     end)
 
-    window:AddTextBox("Click delay detik (default 0.2)", function(text)
+    window:AddTextBox("Click delay detik (default 0.5)", function(text)
         local v = tonumber(text)
-        if v and v >= 0.05 then CONFIG.CLICK_DELAY = v Logger.info("[CLICKER] Delay set ke " .. v .. "s")
-        else Logger.warn("[CLICKER] Delay minimal 0.05") end
+        if v and v >= 0.1 then CONFIG.CLICK_DELAY = v Logger.info("[CLICKER] Delay set ke " .. v .. "s")
+        else Logger.warn("[CLICKER] Delay minimal 0.1") end
+    end)
+
+    -- UI: AUTO ORB
+    window:AddSection("Auto Collect Orbs")
+    window:AddLabel("Otomatis klik 'OrbBtn' di CultivationOrbGui.", P.GRAY)
+
+    local orbStatus = window:AddLabel("Status: OFF", P.GRAY)
+    local orbCount  = window:AddLabel("Orbs collected: 0", P.TEXT)
+
+    task.spawn(function()
+        while orbStatus and orbStatus.Parent do
+            task.wait(0.5)
+            if orbCount and orbCount.Parent then orbCount.Text = "  Orbs collected: " .. state.orbsCollected end
+            if orbStatus and orbStatus.Parent then
+                orbStatus.Text = "  Status: " .. (state.autoOrb and "RUNNING" or "OFF")
+                orbStatus.TextColor3 = state.autoOrb and P.SUCCESS or P.GRAY
+            end
+        end
+    end)
+
+    -- INI TOGGLE ORB-NYA
+    window:AddToggle("Auto Collect Orbs", false, function(enabled)
+        setAutoOrb(enabled)
     end)
 
     Logger.success("Cultivation Unbound " .. MODULE_VERSION .. " loaded")
