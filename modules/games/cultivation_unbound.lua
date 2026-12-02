@@ -1,7 +1,7 @@
 --[[
 ============================================================
   TEN HUB Game Module: Cultivation Unbound
-  VERSION: v12 — Auto Reroll (GUI Bypass + Instant)
+  VERSION: v13 — Auto Quest + Auto Clicker + Anti-AFK
 ============================================================
 ]]
 
@@ -10,7 +10,7 @@ local RS      = game:GetService("ReplicatedStorage")
 local player  = Players.LocalPlayer
 local pgui    = player:WaitForChild("PlayerGui")
 
-local MODULE_VERSION = "v12"
+local MODULE_VERSION = "v13"
 print("[TENHUB-CU] >>> Loading " .. MODULE_VERSION .. " <<<")
 
 local Game = {
@@ -31,8 +31,8 @@ function Game.build(window, ctx)
         combo        = 1,
         lastAccept   = 0,
         acceptFails  = 0,
-        autoReroll   = false,
-        rerollFired  = 0,
+        autoClick    = false, -- Ganti autoReroll
+        clicksFired  = 0,     -- Ganti rerollFired
     }
 
     local CONFIG = {
@@ -48,14 +48,14 @@ function Game.build(window, ctx)
         ATTACK_DELAY     = 0.4,
         ACCEPT_COOLDOWN  = 1.5,
         ACCEPT_WAIT      = 3.0,
-        REROLL_DELAY     = 0.1, -- Dipercepat biar kyak orang
-        REROLL_MAX_BURST = 150,
+        -- Config Auto Clicker
+        CLICK_DELAY      = 0.5,
+        CLICKER_KEYWORDS = {"breakthrough", "confirm", "continue"},
     }
 
     local refs = {
         shen = nil, anchor = nil, marker = nil,
-        combatHit = nil, acceptQuest = nil, reroll = nil,
-        rerollGui = nil,
+        combatHit = nil, acceptQuest = nil
     }
 
     local captured = {}
@@ -64,6 +64,16 @@ function Game.build(window, ctx)
 
     local function log(msg) Logger.info("[Cultivation] " .. tostring(msg)) end
 
+    -- ============================================================
+    -- ANTI-AFK
+    -- ============================================================
+    player.Idled:Connect(function()
+        local vu = game:GetService("VirtualUser")
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.new())
+        log("Anti-AFK triggered")
+    end)
+
     local function initRefs()
         pcall(function()
             refs.shen = workspace:FindFirstChild("Shen")
@@ -71,10 +81,7 @@ function Game.build(window, ctx)
             if ev then
                 refs.combatHit   = ev:FindFirstChild("CombatHit")
                 refs.acceptQuest = ev:FindFirstChild("AcceptQuest")
-                refs.reroll      = ev:FindFirstChild("InstantRerollsSync")
             end
-            -- Referensi GUI Reroll
-            refs.rerollGui = pgui:FindFirstChild("RerollGui")
         end)
         return refs.combatHit ~= nil
     end
@@ -84,7 +91,7 @@ function Game.build(window, ctx)
         return c and c:FindFirstChild("HumanoidRootPart")
     end
 
-    local WATCH = { CombatHit = true, InstantRerollsSync = true, AcceptQuest = true }
+    local WATCH = { CombatHit = true, AcceptQuest = true }
     local function installHook()
         if not (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) then return end
         local old
@@ -101,7 +108,7 @@ function Game.build(window, ctx)
     end
 
     -- ============================================================
-    -- QUEST
+    -- QUEST (Auto Accept & Kill)
     -- ============================================================
     local function findActiveQuest()
         local ok, anchor, marker = pcall(function()
@@ -203,9 +210,6 @@ function Game.build(window, ctx)
         return false
     end
 
-    -- ============================================================
-    -- COMBAT
-    -- ============================================================
     local function nearestMob()
         local hrp    = getHRP()
         local folder = workspace:FindFirstChild(CONFIG.ENEMIES_FOLDER)
@@ -304,112 +308,64 @@ function Game.build(window, ctx)
     end
 
     -- ============================================================
-    -- REROLL GUI LOGIC (BUKA MENU & KLIK TAB)
+    -- AUTO CLICKER LOGIC
     -- ============================================================
-    local function openRerollGui()
-        if not refs.rerollGui then
-            refs.rerollGui = pgui:FindFirstChild("RerollGui")
+    local function cocok(t)
+        t = string.lower(t)
+        for _, k in ipairs(CONFIG.CLICKER_KEYWORDS) do
+            if string.find(t, k, 1, true) then return true end
         end
-        if not refs.rerollGui then return false end
-
-        -- 1. Buka GUI-nya
-        refs.rerollGui.Enabled = true
-
-        -- 2. Klik Tab "Klan" (ClanTab)
-        local clanTab = refs.rerollGui:FindFirstChild("ClanTab", true)
-        if clanTab and clanTab:IsA("TextButton") then
-            if firesignal then firesignal(clanTab.MouseButton1Click) else clanTab:Activate() end
-        end
-
-        -- 3. Pilih "Perak" (PaySilver)
-        local paySilver = refs.rerollGui:FindFirstChild("PaySilver", true)
-        if paySilver and paySilver:IsA("TextButton") then
-            if firesignal then firesignal(paySilver.MouseButton1Click) else paySilver:Activate() end
-        end
-
-        -- 4. Pilih x1 (Bulk1)
-        local bulk1 = refs.rerollGui:FindFirstChild("Bulk1", true)
-        if bulk1 and bulk1:IsA("TextButton") then
-            if firesignal then firesignal(bulk1.MouseButton1Click) else bulk1:Activate() end
-        end
-        
-        return true
-    end
-
-    -- ============================================================
-    -- AUTO REROLL LOOP
-    -- ============================================================
-    local function rerollLoop()
-        local count = 0
-        local guiOpened = false
-
-        while state.autoReroll do
-            -- Buka GUI sekali aja pas start
-            if not guiOpened then
-                openRerollGui()
-                guiOpened = true
-                task.wait(0.5) -- Tunggu GUI ready
-            end
-
-            local a = captured.InstantRerollsSync
-            if not (refs.reroll and a) then
-                Logger.warn("[REROLL] args belum capture. Reroll 1x manual dulu.")
-                task.wait(2)
-            else
-                local ok = pcall(function()
-                    refs.reroll:FireServer(table.unpack(a, 1, a.n))
-                end)
-                if ok then
-                    count = count + 1
-                    state.rerollFired = state.rerollFired + 1
-
-                    -- Opsional: Klik tombol Reroll secara visual biar animasinya ke-skip
-                    local rerollBtn = refs.rerollGui and refs.rerollGui:FindFirstChild("RerollButton", true)
-                    if rerollBtn and rerollBtn:IsA("TextButton") then
-                         if firesignal then firesignal(rerollBtn.MouseButton1Click) else rerollBtn:Activate() end
-                    end
-
-                    if count >= CONFIG.REROLL_MAX_BURST then
-                        Logger.info("[REROLL] Burst cap (" .. count .. "), pause 2s")
-                        task.wait(2)
-                        count = 0
-                    end
-                end
-            end
-            task.wait(CONFIG.REROLL_DELAY)
-        end
-        Logger.info("[REROLL] Loop stopped")
-    end
-
-    local function instantReroll()
-        openRerollGui() -- Buka menu
-        task.wait(0.5)
-        local a = captured.InstantRerollsSync
-        if refs.reroll and a then
-            pcall(function() refs.reroll:FireServer(table.unpack(a, 1, a.n)) end)
-            state.rerollFired = state.rerollFired + 1
-            return true
-        end
-        Logger.warn("InstantRerollsSync args belum capture. Reroll 1x manual dulu.")
         return false
     end
 
-    local function setAutoReroll(enabled)
-        if enabled and state.autoReroll then return end
-        state.autoReroll = enabled
+    local function terlihat(o)
+        while o and o ~= pgui do
+            if o:IsA("GuiObject") and not o.Visible then return false end
+            if o:IsA("ScreenGui") and not o.Enabled then return false end
+            o = o.Parent
+        end
+        return true
+    end
+
+    local function klik(b)
+        pcall(function() firesignal(b.MouseButton1Click) end)
+        pcall(function() firesignal(b.Activated) end)
+    end
+
+    local function clickerLoop()
+        while state.autoClick do
+            local ok, err = pcall(function()
+                for _, o in ipairs(pgui:GetDescendants()) do
+                    if o:IsA("TextButton") and terlihat(o) then
+                        local text = ""
+                        pcall(function() text = o.Text end)
+                        if text ~= "" and cocok(text) then
+                            klik(o)
+                            state.clicksFired = state.clicksFired + 1
+                        end
+                    end
+                end
+            end)
+            if not ok then Logger.error("[CLICKER] Loop error: " .. tostring(err)) end
+            task.wait(CONFIG.CLICK_DELAY)
+        end
+        log("[CLICKER] Loop stopped")
+    end
+
+    local function setAutoClick(enabled)
+        if enabled and state.autoClick then return end
+        state.autoClick = enabled
         if enabled then
-            if not captured.InstantRerollsSync then
-                Logger.warn("[REROLL] Capture args dulu: klik Instant Reroll 1x")
-                state.autoReroll = false
-                return
-            end
-            Logger.success("[REROLL] ▶ Auto ON (delay " .. CONFIG.REROLL_DELAY .. "s)")
-            task.spawn(rerollLoop)
+            Logger.success("[CLICKER] ▶ Auto ON")
+            task.spawn(clickerLoop)
         else
-            Logger.info("[REROLL] ⏹ Auto OFF")
+            Logger.info("[CLICKER] ⏹ Auto OFF")
         end
     end
 
+    -- ============================================================
+    -- CORE FUNCTIONS
+    -- ============================================================
     local function startFarm()
         if state.running then return end
         if not initRefs() then Logger.error("CombatHit missing") return end
@@ -429,7 +385,7 @@ function Game.build(window, ctx)
     installHook()
     initRefs()
 
-    Game.api = { start = startFarm, stop = stopFarm, reroll = instantReroll, autoReroll = setAutoReroll, state = state }
+    Game.api = { start = startFarm, stop = stopFarm, autoClick = setAutoClick, state = state }
     _G.TenHub = _G.TenHub or {}
     _G.TenHub.CultivationAPI = Game.api
 
@@ -461,64 +417,50 @@ function Game.build(window, ctx)
         end
     end)
 
-    window:AddButton("▶ START", function()
+    window:AddButton("▶ START QUEST", function()
         startFarm()
         if statusLabel and state.running then statusLabel.Text = "  Status: RUNNING" statusLabel.TextColor3 = P.SUCCESS end
     end)
 
-    window:AddButton("⏹ STOP", function()
+    window:AddButton("⏹ STOP QUEST", function()
         stopFarm()
         if statusLabel then statusLabel.Text = "  Status: STOPPED" statusLabel.TextColor3 = P.WARN end
     end)
 
     window:AddButton("🔍 Check Refs", function()
         initRefs()
-        Logger.info(string.format("v%s | Shen:%s CombatHit:%s Accept:%s Reroll:%s",
-            MODULE_VERSION, tostring(refs.shen ~= nil), tostring(refs.combatHit ~= nil), tostring(refs.acceptQuest ~= nil), tostring(refs.reroll ~= nil)))
+        Logger.info(string.format("v%s | Shen:%s CombatHit:%s Accept:%s",
+            MODULE_VERSION, tostring(refs.shen ~= nil), tostring(refs.combatHit ~= nil), tostring(refs.acceptQuest ~= nil)))
     end)
 
     -- ============================================================
-    -- UI: AUTO REROLL (GUI BYPASS)
+    -- UI: AUTO CLICKER (BREAKTHROUGH/CONFIRM)
     -- ============================================================
-    window:AddSection("Auto Reroll — Instant (GUI Bypass)")
-    window:AddLabel("Script akan buka menu & pilih Klan otomatis.", P.GRAY)
+    window:AddSection("Auto Clicker — Breakthrough/Dialog")
+    window:AddLabel("Otomatis klik tombol 'Breakthrough', 'Confirm', dll.", P.GRAY)
 
     local rrStatus = window:AddLabel("Status: OFF", P.GRAY)
-    local rrCount  = window:AddLabel("Reroll fired: 0", P.TEXT)
-    local rrHint   = window:AddLabel("⚠ klik Instant Reroll manual 1x", P.WARN)
+    local rrCount  = window:AddLabel("Clicks fired: 0", P.TEXT)
 
     task.spawn(function()
         while rrStatus and rrStatus.Parent do
             task.wait(0.5)
-            if rrCount and rrCount.Parent then rrCount.Text = "  Reroll fired: " .. state.rerollFired end
+            if rrCount and rrCount.Parent then rrCount.Text = "  Clicks fired: " .. state.clicksFired end
             if rrStatus and rrStatus.Parent then
-                rrStatus.Text = "  Status: " .. (state.autoReroll and "RUNNING" or "OFF")
-                rrStatus.TextColor3 = state.autoReroll and P.SUCCESS or P.GRAY
-            end
-            if rrHint and rrHint.Parent then
-                if captured.InstantRerollsSync then
-                    rrHint.Text = "  ✓ args captured, siap auto"
-                    rrHint.TextColor3 = P.SUCCESS
-                else
-                    rrHint.Text = "  ⚠ klik Instant Reroll manual 1x"
-                    rrHint.TextColor3 = P.WARN
-                end
+                rrStatus.Text = "  Status: " .. (state.autoClick and "RUNNING" or "OFF")
+                rrStatus.TextColor3 = state.autoClick and P.SUCCESS or P.GRAY
             end
         end
     end)
 
-    window:AddToggle("Auto Reroll (Buka GUI + Spam)", false, function(enabled)
-        setAutoReroll(enabled)
+    window:AddToggle("Auto Click (Breakthrough)", false, function(enabled)
+        setAutoClick(enabled)
     end)
 
-    window:AddTextBox("Reroll delay detik (default 0.1)", function(text)
+    window:AddTextBox("Click delay detik (default 0.5)", function(text)
         local v = tonumber(text)
-        if v and v >= 0.05 then CONFIG.REROLL_DELAY = v Logger.info("[REROLL] Delay set ke " .. v .. "s")
-        else Logger.warn("[REROLL] Delay harus >= 0.05") end
-    end)
-
-    window:AddButton("🎲 Buka GUI Reroll (Manual)", function()
-        if openRerollGui() then Logger.success("Reroll GUI dibuka") else Logger.warn("RerollGui nggak ketemu") end
+        if v and v >= 0.1 then CONFIG.CLICK_DELAY = v Logger.info("[CLICKER] Delay set ke " .. v .. "s")
+        else Logger.warn("[CLICKER] Delay minimal 0.1") end
     end)
 
     Logger.success("Cultivation Unbound " .. MODULE_VERSION .. " loaded")
