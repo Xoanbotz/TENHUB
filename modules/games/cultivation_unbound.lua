@@ -49,7 +49,7 @@ function Game.build(window, ctx)
         ACCEPT_COOLDOWN  = 1.5,
         ACCEPT_WAIT      = 3.0,
         -- Config Auto Clicker
-        CLICK_DELAY      = 0.5,
+        CLICK_DELAY      = 2.0,
         CLICKER_KEYWORDS = {"breakthrough", "confirm", "continue"},
     }
 
